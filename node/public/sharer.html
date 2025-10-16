@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Sharer</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background: #1a1a1a;
+      color: #ddd;
+      padding: 20px;
+    }
+    button {
+      background: #0084ff;
+      border: none;
+      color: white;
+      padding: 10px 16px;
+      margin: 4px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #0070e0;
+    }
+    #log {
+      background: #000;
+      color: #0f0;
+      padding: 10px;
+      height: 300px;
+      overflow-y: auto;
+      font-family: monospace;
+    }
+  </style>
+</head>
+<body>
+  <h2>Screen Sharer</h2>
+
+  <div>
+    Username: <input id="username" value="sharer1" />
+    <button id="registerBtn">Register</button>
+  </div>
+
+  <div id="incomingRequests"></div>
+  <div id="log"></div>
+
+  <script>
+    const logDiv = document.getElementById("log");
+    const incomingDiv = document.getElementById("incomingRequests");
+    const usernameInput = document.getElementById("username");
+    const registerBtn = document.getElementById("registerBtn");
+
+    let ws;
+    let pc;
+    let localStream;
+
+    function log(...args) {
+      console.log(...args);
+      logDiv.innerHTML += args.join(" ") + "<br>";
+      logDiv.scrollTop = logDiv.scrollHeight;
+    }
+
+    function send(msg) {
+      ws.send(JSON.stringify(msg));
+    }
+
+    // --- 1. Connect WebSocket to Node signaling server ---
+    function connectWS() {
+      const protocol = location.protocol === "https:" ? "wss" : "ws";
+      const url = `${protocol}://${location.hostname}:3000`;
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        log("WebSocket connected to", url);
+        send({ type: "register", username: usernameInput.value.trim() });
+      };
+
+      ws.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        log("signal", JSON.stringify(msg));
+
+        if (msg.type === "registered") {
+          log("registered", msg.username);
+        } else if (msg.type === "call-request") {
+          showIncomingRequest(msg);
+        } else if (msg.type === "sdp-answer") {
+          handleAnswer(msg);
+        } else if (msg.type === "ice-candidate") {
+          handleCandidate(msg);
+        }
+      };
+
+      ws.onclose = () => log("WebSocket closed");
+    }
+
+    registerBtn.onclick = connectWS;
+
+    // --- 2. Handle incoming call request ---
+    function showIncomingRequest(msg) {
+      incomingDiv.innerHTML = `
+        <p>${msg.from} wants to view your screen</p>
+        <button onclick="acceptRequest('${msg.from}', '${msg.sessionId}')">Accept</button>
+        <button onclick="rejectRequest('${msg.from}', '${msg.sessionId}')">Reject</button>
+      `;
+    }
+
+    function rejectRequest(target, sessionId) {
+      send({ type: "call-reject", to: target, sessionId });
+      incomingDiv.innerHTML = "";
+    }
+
+    // --- 3. When accepted, start screen sharing ---
+    async function acceptRequest(target, sessionId) {
+      log("acceptRequest called");
+
+      try {
+        // ask user to pick a screen or window
+        localStream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: false
+        });
+
+        log("Screen tracks:", localStream.getTracks().map(t => `${t.kind}:${t.readyState}`));
+
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: "stun:192.168.1.19:3478" },
+        {
+          urls: "turn:192.168.1.19:3478?transport=udp",
+          username: "webrtc",
+          credential: "12345"
+        }
+      ]
+    });
+
+        pc.oniceconnectionstatechange = () => {
+          log("ICE state:", pc.iceConnectionState);
+        };
+
+        // when ICE candidates are found, send to viewer
+        pc.onicecandidate = (event) => {
+          if (event.candidate) {
+            send({
+              type: "ice-candidate",
+              to: target,
+              sessionId,
+              candidate: event.candidate
+            });
+          }
+        };
+
+        // add local screen tracks
+        localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+
+        send({
+          type: "sdp-offer",
+          to: target,
+          sessionId,
+          sdp: offer.sdp
+        });
+
+        log("sharing started, waiting for answer");
+        incomingDiv.innerHTML = "";
+      } catch (err) {
+        log("Screen share error:", err.name, err.message);
+        alert("Screen share failed: " + err.message);
+      }
+    }
+
+    // --- 4. Handle SDP answer from viewer ---
+    async function handleAnswer(msg) {
+      if (!pc) return;
+      await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      log("remote description set from answer");
+    }
+
+    // --- 5. Handle remote ICE candidates from viewer ---
+    async function handleCandidate(msg) {
+      if (!pc) return;
+      if (!msg.candidate || msg.candidate.candidate === "") return;
+      try {
+        await pc.addIceCandidate(msg.candidate);
+        log("added ICE candidate");
+      } catch (err) {
+        log("error adding ICE:", err);
+      }
+    }
+  </script>
+</body>
+</html>

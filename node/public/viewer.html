@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Viewer</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background: #1a1a1a;
+      color: #ddd;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+    }
+    input, button {
+      padding: 8px 12px;
+      border-radius: 5px;
+      border: none;
+      font-size: 15px;
+    }
+    button {
+      background: #0084ff;
+      color: white;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #0070e0;
+    }
+    #log {
+      background: #000;
+      color: #0f0;
+      padding: 10px;
+      width: 90%;
+      max-width: 600px;
+      height: 200px;
+      overflow-y: auto;
+      font-family: monospace;
+    }
+    #remoteVideo {
+      background: black;
+      width: 90%;
+      max-width: 900px;
+      height: 500px;
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <h2>Viewer</h2>
+
+  <div>
+    Username: <input id="username" value="viewer1" />
+    <button id="registerBtn">Register</button>
+  </div>
+
+  <div>
+    Sharer username: <input id="target" value="sharer1" />
+    <button id="callBtn">Request Screen</button>
+  </div>
+
+  <video id="remoteVideo" autoplay playsinline controls style="width:100%;height:auto;background:black"></video>
+
+  <div id="log"></div>
+
+  <script>
+    const logDiv = document.getElementById("log");
+    const usernameInput = document.getElementById("username");
+    const targetInput = document.getElementById("target");
+    const registerBtn = document.getElementById("registerBtn");
+    const callBtn = document.getElementById("callBtn");
+    const remoteVideo = document.getElementById("remoteVideo");
+
+    let ws;
+    let pc;
+    let sessionId = Math.random().toString(36).substring(2, 9);
+
+    function log(...args) {
+      console.log(...args);
+      logDiv.innerHTML += args.join(" ") + "<br>";
+      logDiv.scrollTop = logDiv.scrollHeight;
+    }
+
+    function send(msg) {
+      ws.send(JSON.stringify(msg));
+    }
+
+    // --- 1. Connect to signaling server ---
+    function connectWS() {
+      const protocol = location.protocol === "https:" ? "wss" : "ws";
+      const url = `${protocol}://${location.hostname}:3000`;
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        log("WebSocket connected to", url);
+        send({ type: "register", username: usernameInput.value.trim() });
+      };
+
+      ws.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        log("signal", JSON.stringify(msg));
+
+        if (msg.type === "registered") {
+          log("registered", msg.username);
+        } else if (msg.type === "sdp-offer") {
+          handleOffer(msg);
+        } else if (msg.type === "ice-candidate") {
+          handleCandidate(msg);
+        }
+      };
+
+      ws.onclose = () => log("WebSocket closed");
+    }
+
+    registerBtn.onclick = connectWS;
+
+    // --- 2. Send call request ---
+    callBtn.onclick = () => {
+      const to = targetInput.value.trim();
+      sessionId = Math.random().toString(36).substring(2, 9);
+      send({ type: "call-request", to, from: usernameInput.value.trim(), sessionId });
+      log("call-request sent to", to);
+    };
+
+    // --- 3. Handle SDP offer from sharer ---
+    async function handleOffer(msg) {
+      log("handling offer from", msg.from);
+
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: "stun:192.168.1.19:3478" },
+        {
+          urls: "turn:192.168.1.19:3478?transport=udp",
+          username: "webrtc",
+          credential: "12345"
+        }
+      ]
+    });
+
+
+      pc.oniceconnectionstatechange = () => {
+        log("ICE state:", pc.iceConnectionState);
+      };
+
+      // receive ICE candidates from viewer
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          send({
+            type: "ice-candidate",
+            to: msg.from,
+            sessionId: msg.sessionId,
+            candidate: event.candidate
+          });
+        }
+      };
+
+      // set up the remote video
+      pc.ontrack = (event) => {
+        console.log("Remote track received:", event.streams[0]);
+        const video = document.getElementById("remoteVideo");
+        video.srcObject = event.streams[0];
+        video.onloadedmetadata = () => {
+          console.log("Video metadata loaded, playing...");
+          video.play().catch(err => console.warn("Autoplay failed:", err));
+        };
+      };
+
+
+      await pc.setRemoteDescription({ type: "offer", sdp: msg.sdp });
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      send({
+        type: "sdp-answer",
+        to: msg.from,
+        sessionId: msg.sessionId,
+        sdp: answer.sdp
+      });
+
+      log("sent answer");
+    }
+
+    // --- 4. Handle ICE candidates from sharer ---
+    async function handleCandidate(msg) {
+      if (!pc) return;
+      if (!msg.candidate || msg.candidate.candidate === "") return;
+      try {
+        await pc.addIceCandidate(msg.candidate);
+        log("added ICE candidate");
+      } catch (err) {
+        log("error adding ICE:", err);
+      }
+    }
+  </script>
+</body>
+</html>

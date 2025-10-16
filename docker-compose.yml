@@ -1,0 +1,41 @@
+version: "3.9"
+
+services:
+  node-app:
+    build: ./node
+    container_name: screen-share-node
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - TURN_URL=turn:turnserver:3478
+      - TURN_USER=webrtc
+      - TURN_PASS=12345
+    volumes:
+      - ./node/public:/app/public
+      - ./certs:/app/certs
+    depends_on:
+      - turnserver
+    networks:
+      - screenshare-network
+
+  turnserver:
+    image: instrumentisto/coturn
+    container_name: turnserver
+    network_mode: "host"   # ensures correct LAN IP visibility
+    command:
+      - --lt-cred-mech
+      - --user=webrtc:12345
+      - --realm=local
+      - --external-ip=192.168.1.19  # your LAN IP, not 127.0.0.1
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --log-file=stdout
+      - --verbose
+    restart: always
+
+      
+networks:
+  screenshare-network:
+    driver: bridge
